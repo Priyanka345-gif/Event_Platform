@@ -10,6 +10,7 @@ app.use(express.json());
 app.use(cookieParser());
 app.use('/api/auth', authRoutes);
 app.use('/api/events', require('./events'));
+app.use('/api/public', require('./public'));
 
 app.use((err, req, res, next) => {
   console.error(err);

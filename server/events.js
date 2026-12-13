@@ -66,6 +66,104 @@ router.post('/', images, async (req, res) => {
   res.status(201).json(event);
 });
 
+const TYPES = ['about', 'schedule', 'speakers', 'sponsors', 'venue', 'faq', 'contact'];
+const FONTS = ['sans-serif', 'serif', 'monospace'];
+const findOwn = (req) => Event.findOne({ _id: req.params.id, orgId: req.org.id });
+
+router.post('/:id/image', upload.single('image'), async (req, res) => {
+  if (!(await findOwn(req))) return res.status(404).json({ error: 'Event not found' });
+  if (!req.file) return res.status(400).json({ error: 'Choose a PNG, JPG or WEBP image' });
+  res.json({ url: await uploadImage(req.file, 'pages') });
+});
+
+router.put('/:id/page', async (req, res) => {
+  const event = await findOwn(req);
+  if (!event) return res.status(404).json({ error: 'Event not found' });
+  const { name, description, bannerUrl, theme, highlights, sections } = req.body;
+  if (!name?.trim()) return res.status(400).json({ error: 'Page heading is required' });
+  if (!/^#[0-9a-f]{6}$/i.test(theme?.color) || !FONTS.includes(theme?.font)) {
+    return res.status(400).json({ error: 'Invalid theme' });
+  }
+  if (!Array.isArray(sections) || !sections.every((s) => TYPES.includes(s?.type))) {
+    return res.status(400).json({ error: 'Invalid sections' });
+  }
+  event.set({ name, description, bannerUrl, theme, highlights, sections });
+  await event.save();
+  res.json(event);
+});
+
+router.patch('/:id/status', async (req, res) => {
+  const { status } = req.body;
+  if (!['draft', 'published', 'closed'].includes(status)) return res.status(400).json({ error: 'Invalid status' });
+  const event = await findOwn(req);
+  if (!event) return res.status(404).json({ error: 'Event not found' });
+  event.status = status;
+  await event.save();
+  res.json(event);
+});
+
+router.put('/:id/form', async (req, res) => {
+  const event = await findOwn(req);
+  if (!event) return res.status(404).json({ error: 'Event not found' });
+  const { formFields } = req.body;
+  const needsOptions = (f) => ['dropdown', 'radio', 'checkbox'].includes(f.type);
+  const valid = Array.isArray(formFields) && formFields.every(
+    (f) => /^f\d+$/.test(f?.key) && f.label?.trim() && (!needsOptions(f) || f.options?.some((o) => o.trim())),
+  );
+  if (!valid) return res.status(400).json({ error: 'Every field needs a label, and choice fields need options' });
+  event.formFields = formFields.map((f) => ({
+    ...f, options: (f.options || []).map((o) => o.trim()).filter(Boolean),
+  }));
+  await event.save();
+  res.json(event);
+});
+
+// One query builder, so the list and the CSV export always match
+function participantQuery(event, { search, ticket, from, to }) {
+  const query = { eventId: event._id };
+  if (search) {
+    const safe = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(safe, 'i');
+    query.$or = [{ name: regex }, { email: regex }, { phone: regex }];
+  }
+  if (ticket) query.ticketId = String(ticket);
+  if (from || to) {
+    query.createdAt = {};
+    if (from) query.createdAt.$gte = new Date(String(from));
+    if (to) query.createdAt.$lte = new Date(String(to));
+  }
+  return query;
+}
+
+// Quote every cell and stop spreadsheet apps from running a value as a formula
+const csvCell = (value) => {
+  let text = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+};
+
+router.get('/:id/participants', async (req, res) => {
+  const event = await findOwn(req);
+  if (!event) return res.status(404).json({ error: 'Event not found' });
+  const list = await Registration.find(participantQuery(event, req.query)).sort({ createdAt: -1 });
+  res.json(list);
+});
+
+router.get('/:id/participants.csv', async (req, res) => {
+  const event = await findOwn(req);
+  if (!event) return res.status(404).json({ error: 'Event not found' });
+  const list = await Registration.find(participantQuery(event, req.query)).sort({ createdAt: -1 });
+  const header = ['Registration ID', 'Name', 'Email', 'Phone', 'Ticket', 'Registered at',
+    ...event.formFields.map((f) => f.label)];
+  const rows = list.map((r) => [
+    r.registrationId, r.name, r.email, r.phone, event.tickets.id(r.ticketId)?.name,
+    r.createdAt.toISOString(),
+    ...event.formFields.map((f) => [r.answers?.get(f.key)].flat().join('; ')),
+  ]);
+  res.attachment(`${event.slug}-participants.csv`);
+  res.send([header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n'));
+});
+
 router.delete('/:id', async (req, res) => {
   const event = await Event.findOneAndDelete({ _id: req.params.id, orgId: req.org.id });
   if (!event) return res.status(404).json({ error: 'Event not found' });
