@@ -1,4 +1,4 @@
-Event Registration Platform
+# Event Registration Platform
 
 A full-stack MERN project I built to practice designing a real product from start to finish: login, access control, a page builder, dynamic forms and a database that has to stay correct when many people use it at once.
 
